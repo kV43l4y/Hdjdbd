@@ -1,0 +1,381 @@
+import { useState, useEffect, useCallback } from "react";
+
+const ROLES = {
+  mafia: { label: "Mafia", emoji: "🔪", color: "#c0392b", bg: "#2c0a0a", desc: "Kill villagers at night. Stay hidden." },
+  detective: { label: "Detective", emoji: "🔍", color: "#2980b9", bg: "#0a1a2c", desc: "Investigate one player each night." },
+  doctor: { label: "Doctor", emoji: "💊", color: "#27ae60", bg: "#0a2c15", desc: "Save one player from death each night." },
+  villager: { label: "Villager", emoji: "🏘️", color: "#f39c12", bg: "#2c1f0a", desc: "Find and eliminate the Mafia by day." },
+};
+
+const ROLE_COUNTS = (n) => {
+  if (n <= 4) return { mafia: 1, detective: 0, doctor: 0, villager: n - 1 };
+  if (n <= 6) return { mafia: 1, detective: 1, doctor: 0, villager: n - 2 };
+  if (n <= 8) return { mafia: 2, detective: 1, doctor: 1, villager: n - 4 };
+  return { mafia: Math.floor(n / 4), detective: 1, doctor: 1, villager: n - Math.floor(n / 4) - 2 };
+};
+
+function shuffle(arr) {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+function generateRoomCode() {
+  return Math.random().toString(36).substring(2, 7).toUpperCase();
+}
+
+async function saveState(key, value, shared = true) {
+  try { await window.storage.set(key, JSON.stringify(value), shared); } catch {}
+}
+
+async function loadState(key, shared = true) {
+  try {
+    const r = await window.storage.get(key, shared);
+    return r ? JSON.parse(r.value) : null;
+  } catch { return null; }
+}
+
+// ── Screens ──────────────────────────────────────────────────────────────────
+
+function HomeScreen({ onHost, onJoin }) {
+  return (
+    <div style={s.home}>
+      <div style={s.homeLogo}>🎭</div>
+      <h1 style={s.homeTitle}>MAFIA</h1>
+      <p style={s.homeSub}>Social deduction over WiFi</p>
+      <button style={{ ...s.btn, ...s.btnRed, marginBottom: 14 }} onClick={onHost}>
+        Host a Game
+      </button>
+      <button style={{ ...s.btn, ...s.btnGhost }} onClick={onJoin}>
+        Join a Game
+      </button>
+    </div>
+  );
+}
+
+function HostScreen({ onBack }) {
+  const [room, setRoom] = useState(null);
+  const [players, setPlayers] = useState([]);
+  const [phase, setPhase] = useState("lobby"); // lobby | revealed
+  const [assignedRoles, setAssignedRoles] = useState({});
+
+  const createRoom = useCallback(async () => {
+    const code = generateRoomCode();
+    const roomData = { code, host: true, players: [], phase: "lobby", roles: {} };
+    await saveState(`room:${code}`, roomData);
+    setRoom(code);
+    setPlayers([]);
+    setPhase("lobby");
+  }, []);
+
+  useEffect(() => { createRoom(); }, []);
+
+  // Poll for player updates
+  useEffect(() => {
+    if (!room) return;
+    const interval = setInterval(async () => {
+      const data = await loadState(`room:${room}`);
+      if (data) {
+        setPlayers(data.players || []);
+        setPhase(data.phase || "lobby");
+        setAssignedRoles(data.roles || {});
+      }
+    }, 1500);
+    return () => clearInterval(interval);
+  }, [room]);
+
+  const assignRoles = async () => {
+    if (players.length < 3) return alert("Need at least 3 players!");
+    const counts = ROLE_COUNTS(players.length);
+    const roleList = Object.entries(counts).flatMap(([role, n]) => Array(n).fill(role));
+    const shuffled = shuffle(roleList);
+    const roles = {};
+    players.forEach((p, i) => { roles[p] = shuffled[i]; });
+    const data = await loadState(`room:${room}`);
+    await saveState(`room:${room}`, { ...data, roles, phase: "revealed" });
+    setAssignedRoles(roles);
+    setPhase("revealed");
+  };
+
+  const resetGame = async () => {
+    const data = await loadState(`room:${room}`);
+    await saveState(`room:${room}`, { ...data, roles: {}, phase: "lobby", players: [] });
+    setPlayers([]);
+    setPhase("lobby");
+    setAssignedRoles({});
+  };
+
+  if (!room) return <div style={s.center}><p style={{ color: "#aaa" }}>Creating room…</p></div>;
+
+  return (
+    <div style={s.screen}>
+      <button style={s.back} onClick={onBack}>← Back</button>
+      <div style={s.roomCodeBox}>
+        <span style={s.roomLabel}>ROOM CODE</span>
+        <span style={s.roomCode}>{room}</span>
+        <span style={s.roomHint}>Share this with players</span>
+      </div>
+
+      <div style={s.section}>
+        <h3 style={s.sectionTitle}>Players ({players.length})</h3>
+        {players.length === 0
+          ? <p style={s.dim}>Waiting for players to join…</p>
+          : players.map((p) => (
+            <div key={p} style={s.playerRow}>
+              <span style={s.playerName}>{p}</span>
+              {phase === "revealed" && assignedRoles[p] && (
+                <span style={{ ...s.roleBadge, background: ROLES[assignedRoles[p]]?.color }}>
+                  {ROLES[assignedRoles[p]]?.emoji} {ROLES[assignedRoles[p]]?.label}
+                </span>
+              )}
+            </div>
+          ))
+        }
+      </div>
+
+      {phase === "lobby" && (
+        <button
+          style={{ ...s.btn, ...s.btnRed, opacity: players.length < 3 ? 0.4 : 1 }}
+          onClick={assignRoles}
+        >
+          Assign Roles
+        </button>
+      )}
+      {phase === "revealed" && (
+        <>
+          <div style={s.roleBreakdown}>
+            {Object.entries(ROLE_COUNTS(players.length)).map(([role, n]) => (
+              <span key={role} style={{ ...s.rolePill, background: ROLES[role]?.color }}>
+                {ROLES[role]?.emoji} {n}× {ROLES[role]?.label}
+              </span>
+            ))}
+          </div>
+          <button style={{ ...s.btn, ...s.btnGhost, marginTop: 12 }} onClick={resetGame}>
+            New Round
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
+function JoinScreen({ onBack }) {
+  const [code, setCode] = useState("");
+  const [name, setName] = useState("");
+  const [step, setStep] = useState("code"); // code | name | waiting | role
+  const [myRole, setMyRole] = useState(null);
+  const [roomPlayers, setRoomPlayers] = useState([]);
+  const [error, setError] = useState("");
+
+  const joinRoom = async () => {
+    const c = code.trim().toUpperCase();
+    if (!c) return;
+    const data = await loadState(`room:${c}`);
+    if (!data) { setError("Room not found. Check the code."); return; }
+    setCode(c);
+    setStep("name");
+    setError("");
+  };
+
+  const submitName = async () => {
+    const n = name.trim();
+    if (!n) return;
+    const data = await loadState(`room:${code}`);
+    if (!data) { setError("Room expired."); return; }
+    if (data.players.includes(n)) { setError("Name already taken!"); return; }
+    const updated = { ...data, players: [...data.players, n] };
+    await saveState(`room:${code}`, updated);
+    setStep("waiting");
+    setError("");
+  };
+
+  // Poll for role assignment
+  useEffect(() => {
+    if (step !== "waiting" && step !== "role") return;
+    const interval = setInterval(async () => {
+      const data = await loadState(`room:${code}`);
+      if (data?.phase === "revealed" && data.roles?.[name]) {
+        setMyRole(data.roles[name]);
+        setRoomPlayers(data.players || []);
+        setStep("role");
+      }
+      if (data?.phase === "lobby" && step === "role") {
+        setMyRole(null);
+        setStep("waiting");
+      }
+    }, 1500);
+    return () => clearInterval(interval);
+  }, [step, code, name]);
+
+  if (step === "code") return (
+    <div style={s.screen}>
+      <button style={s.back} onClick={onBack}>← Back</button>
+      <h2 style={s.heading}>Join Game</h2>
+      <p style={s.dim}>Enter the room code shown on the host's screen</p>
+      <input
+        style={s.input}
+        placeholder="e.g. ABC12"
+        value={code}
+        onChange={e => setCode(e.target.value.toUpperCase())}
+        maxLength={5}
+        autoCapitalize="characters"
+      />
+      {error && <p style={s.error}>{error}</p>}
+      <button style={{ ...s.btn, ...s.btnRed }} onClick={joinRoom}>Continue</button>
+    </div>
+  );
+
+  if (step === "name") return (
+    <div style={s.screen}>
+      <button style={s.back} onClick={onBack}>← Back</button>
+      <h2 style={s.heading}>Your Name</h2>
+      <p style={s.dim}>This is how you'll appear to other players</p>
+      <input
+        style={s.input}
+        placeholder="Enter your name"
+        value={name}
+        onChange={e => setName(e.target.value)}
+        maxLength={20}
+        autoFocus
+      />
+      {error && <p style={s.error}>{error}</p>}
+      <button style={{ ...s.btn, ...s.btnRed }} onClick={submitName}>Join Room</button>
+    </div>
+  );
+
+  if (step === "waiting") return (
+    <div style={s.center}>
+      <div style={s.waitEmoji}>⏳</div>
+      <h2 style={s.heading}>Waiting for host…</h2>
+      <p style={s.dim}>You're in! The host will assign roles shortly.</p>
+      <p style={{ color: "#aaa", fontSize: 13, marginTop: 8 }}>Room: <strong style={{ color: "#fff" }}>{code}</strong></p>
+    </div>
+  );
+
+  if (step === "role" && myRole) {
+    const r = ROLES[myRole];
+    return (
+      <div style={{ ...s.center, background: r.bg, minHeight: "100vh" }}>
+        <p style={{ color: r.color, fontWeight: 700, fontSize: 13, letterSpacing: 3, marginBottom: 8 }}>
+          YOUR ROLE
+        </p>
+        <div style={{ fontSize: 72, marginBottom: 8 }}>{r.emoji}</div>
+        <h1 style={{ color: r.color, fontSize: 36, fontWeight: 900, margin: "0 0 8px" }}>{r.label}</h1>
+        <p style={{ color: "#ccc", fontSize: 15, maxWidth: 260, textAlign: "center", lineHeight: 1.5 }}>
+          {r.desc}
+        </p>
+        <div style={s.divider} />
+        <p style={{ color: "#888", fontSize: 12, marginBottom: 4 }}>Players this round</p>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, justifyContent: "center", maxWidth: 280 }}>
+          {roomPlayers.map(p => (
+            <span key={p} style={{ ...s.playerChip, fontWeight: p === name ? 700 : 400, borderColor: p === name ? r.color : "#444" }}>
+              {p === name ? "★ " : ""}{p}
+            </span>
+          ))}
+        </div>
+        <p style={{ color: "#555", fontSize: 11, marginTop: 24 }}>Keep your role secret 🤫</p>
+      </div>
+    );
+  }
+
+  return null;
+}
+
+// ── App ───────────────────────────────────────────────────────────────────────
+
+export default function App() {
+  const [screen, setScreen] = useState("home");
+
+  return (
+    <div style={s.root}>
+      {screen === "home" && (
+        <HomeScreen
+          onHost={() => setScreen("host")}
+          onJoin={() => setScreen("join")}
+        />
+      )}
+      {screen === "host" && <HostScreen onBack={() => setScreen("home")} />}
+      {screen === "join" && <JoinScreen onBack={() => setScreen("home")} />}
+    </div>
+  );
+}
+
+// ── Styles ────────────────────────────────────────────────────────────────────
+
+const s = {
+  root: {
+    fontFamily: "'Segoe UI', system-ui, sans-serif",
+    background: "#0d0d0d",
+    minHeight: "100vh",
+    color: "#fff",
+  },
+  home: {
+    display: "flex", flexDirection: "column", alignItems: "center",
+    justifyContent: "center", minHeight: "100vh", padding: 24,
+  },
+  homeLogo: { fontSize: 72, marginBottom: 12 },
+  homeTitle: {
+    fontSize: 52, fontWeight: 900, letterSpacing: 10, margin: "0 0 6px",
+    color: "#fff",
+  },
+  homeSub: { color: "#666", fontSize: 14, marginBottom: 48, letterSpacing: 1 },
+  screen: {
+    padding: "24px 20px", maxWidth: 420, margin: "0 auto", minHeight: "100vh",
+    display: "flex", flexDirection: "column",
+  },
+  center: {
+    display: "flex", flexDirection: "column", alignItems: "center",
+    justifyContent: "center", minHeight: "100vh", padding: 24, textAlign: "center",
+  },
+  back: {
+    background: "none", border: "none", color: "#666", fontSize: 14,
+    cursor: "pointer", padding: "4px 0", marginBottom: 24, alignSelf: "flex-start",
+  },
+  heading: { fontSize: 26, fontWeight: 800, margin: "0 0 8px" },
+  dim: { color: "#666", fontSize: 14, margin: "0 0 24px", lineHeight: 1.5 },
+  roomCodeBox: {
+    background: "#1a1a1a", border: "1px solid #333", borderRadius: 12,
+    padding: "20px 24px", marginBottom: 28, textAlign: "center",
+  },
+  roomLabel: { display: "block", color: "#666", fontSize: 11, letterSpacing: 3, marginBottom: 8 },
+  roomCode: { display: "block", fontSize: 42, fontWeight: 900, letterSpacing: 10, color: "#c0392b" },
+  roomHint: { display: "block", color: "#555", fontSize: 12, marginTop: 8 },
+  section: { marginBottom: 24 },
+  sectionTitle: { fontSize: 13, color: "#666", letterSpacing: 2, marginBottom: 12, fontWeight: 600 },
+  playerRow: {
+    display: "flex", alignItems: "center", justifyContent: "space-between",
+    padding: "12px 0", borderBottom: "1px solid #1a1a1a",
+  },
+  playerName: { fontSize: 16, fontWeight: 600 },
+  roleBadge: {
+    fontSize: 12, fontWeight: 700, padding: "4px 10px", borderRadius: 20,
+    color: "#fff",
+  },
+  btn: {
+    width: "100%", padding: "16px 0", borderRadius: 12, border: "none",
+    fontSize: 16, fontWeight: 700, cursor: "pointer", marginBottom: 4,
+    letterSpacing: 1,
+  },
+  btnRed: { background: "#c0392b", color: "#fff" },
+  btnGhost: { background: "transparent", color: "#aaa", border: "1px solid #333" },
+  input: {
+    width: "100%", padding: "14px 16px", background: "#1a1a1a",
+    border: "1px solid #333", borderRadius: 10, color: "#fff", fontSize: 18,
+    marginBottom: 16, boxSizing: "border-box", letterSpacing: 3, textAlign: "center",
+    outline: "none",
+  },
+  error: { color: "#c0392b", fontSize: 13, marginBottom: 12, textAlign: "center" },
+  roleBreakdown: { display: "flex", flexWrap: "wrap", gap: 8, marginTop: 16 },
+  rolePill: {
+    fontSize: 12, fontWeight: 700, padding: "6px 12px", borderRadius: 20, color: "#fff",
+  },
+  waitEmoji: { fontSize: 56, marginBottom: 16 },
+  divider: { width: 40, height: 1, background: "#333", margin: "24px auto" },
+  playerChip: {
+    fontSize: 13, padding: "4px 12px", borderRadius: 20,
+    border: "1px solid #444", color: "#ccc",
+  },
+};
